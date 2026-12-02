@@ -153,5 +153,9 @@ public struct AdaptiveRecommendation: Sendable, Equatable {
         public var glucoseStale = false
         public var doseHistoryStale = false
         public var activeInsulinLimited = false
+        /// guard and runway: sigma5 (when computed), how far the runway lowered the aim, the banded forecast's minimum
+        public var volatility: Double? = nil
+        public var runway = 0.0
+        public var bandMinimum: Double? = nil
     }
 }

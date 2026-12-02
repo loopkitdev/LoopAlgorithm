@@ -66,6 +66,12 @@ public enum LoopAdaptive {
         if p.retrospectiveGain > 0 && f.span30 >= 20 {
             let d = f.dG30 + isf * (f.absorbed30 - b * f.span30 / 60)
             rc = max(-p.retrospectiveCap, min(p.retrospectiveCap, p.retrospectiveGain * d))
+            if p.postLowRetrospectiveScale != 1, rc > 0, f.glucose < p.postLowGlucoseMaximum, let last = input.glucose.last {
+                let tn = last.date.timeIntervalSince1970
+                if input.glucose.contains(where: { $0.value < 70 && tn - $0.date.timeIntervalSince1970 <= p.postLowWindow * 60 }) {
+                    rc *= p.postLowRetrospectiveScale
+                }
+            }
         }
         gh += rc
         let carbRatio: Double? = p.carbRatioK > 0 ? p.carbRatioK / (tdd * fac) : nil
@@ -87,9 +93,54 @@ public enum LoopAdaptive {
             strength = sk
         }
 
-        var need0 = (min(gh, f.glucose + p.riseCap) - target) / isf - net + carbUnits
+        // gr's guard and runway: one forecast, the volatility band on it (low-side checks only), the runway's lowered aim
+        var aim = target, banded: [Double]? = nil, bks: [Double] = [], runway = 0.0, sigma: Double? = nil
+        let bandLimit = input.limits.suspendThreshold ?? p.bandLimit
+        if p.bandGain > 0 || p.runwayFraction > 0 {
+            var k = 5.0
+            while k <= max(p.runwayHorizon, p.bandTaper) + 1 - 1e-9 { bks.append(k); k += 5 }
+            let (ins, cg) = future(input, pieces: pieces, curve: curve, now: t, ks: bks)
+            var fc = [Double](repeating: 0, count: bks.count)
+            for i in bks.indices {
+                let km = min(bks[i], p.momentumMinutes)
+                fc[i] = f.glucose + slope * km + rc * km / p.momentumMinutes - isf * (ins[i] - b * bks[i] / 60)
+                if let cr = carbRatio { fc[i] += isf * cg[i] / cr }
+            }
+            let sig = Self.sigma5(input.glucose, lambda: p.volatilityLambda, noise: p.volatilityNoise); sigma = sig
+            let grow = bks.map { pow(max($0, 5) / 5, p.bandExponent) }
+            if p.bandGain > 0 && (!p.bandCarbGate || f.cob <= 0) {
+                let hz = p.bandHorizon, tp = max(p.bandTaper, p.bandHorizon + 1), sHz = pow(max(hz, 5) / 5, p.bandExponent)
+                banded = bks.indices.map { i in
+                    let tau = bks[i]
+                    let sh = tau <= hz ? grow[i] : (tau < tp ? sHz * (tp - tau) / (tp - hz) : 0)
+                    return fc[i] - p.bandGain * sig * sh
+                }
+            }
+            if p.runwayFraction > 0 && f.glucose >= p.runwayGlucoseMinimum {
+                let c = f.cob, cm = p.runwayCarbMaximum, cf = p.runwayCarbFade
+                let cobScale = c <= cm ? 1 : (cf > 0 ? max(0, 1 - (c - cm) / cf) : 0)
+                if cobScale > 0 {
+                    let e = min(gh, f.glucose + p.riseCap) - (net - carbUnits) * isf
+                    let excess = max(0, e - target)
+                    var withheld = 0.0, eMin = Double.infinity
+                    for i in bks.indices {
+                        withheld += b / 60 * (1 - curve.remaining(bks[i] - 2.5)) * 5
+                        let d = 1 - curve.remaining(bks[i])
+                        guard bks[i] <= p.runwayHorizon, d > 0.05 else { continue }
+                        let path = fc[i] - excess * d - p.runwayZ * sig * grow[i]
+                        eMin = min(eMin, (path + isf * withheld - bandLimit) / (isf * max(d, 1e-9)))
+                    }
+                    if eMin.isFinite {
+                        runway = cobScale * min(p.runwayMaximum, p.runwayFraction * isf * max(0, eMin))
+                        aim = target - runway
+                    }
+                }
+            }
+        }
+
+        var need0 = (min(gh, f.glucose + p.riseCap) - aim) / isf - net + carbUnits
         let ghh = gh + hab
-        let need = (min(ghh, f.glucose + p.riseCap) - target) / isf - net + carbUnits
+        let need = (min(ghh, f.glucose + p.riseCap) - aim) / isf - net + carbUnits
 
         var bolus = 0.0, iobLimited = false
         if need > 0 && f.glucose >= p.bolusThreshold + dT && slope > p.fallGate {
@@ -100,9 +151,24 @@ public enum LoopAdaptive {
             }
         }
         let gev = min(ghh, f.glucose + p.riseCap) - (net - carbUnits) * isf
-        var temp = b * min(1, max(0, (gev - p.tempFloor) / max(target - p.tempFloor, 5)))
+        var temp = b * min(1, max(0, (gev - p.tempFloor) / max(aim - p.tempFloor, 5)))
         if f.glucose < p.lowStop || gh < p.lowStop { temp = 0 }
         if stale { bolus = 0; temp = f.glucose < p.lowStop ? 0 : b }
+        var bandMinimum: Double? = nil
+        if let fb = banded {           // guard-only band: the banded forecast feeds the low-side checks
+            let mn = fb.min() ?? f.glucose; bandMinimum = mn
+            if mn < bandLimit { bolus = 0; temp = 0 } else {
+                if let i30 = bks.firstIndex(of: 30), fb[i30] < p.lowStop { temp = 0 }
+                if bolus > 0 {
+                    var cap = Double.infinity
+                    for i in bks.indices {
+                        let fr = 1 - curve.remaining(bks[i])
+                        if fr > 1e-6 { cap = min(cap, (fb[i] - bandLimit) / (isf * fr)) }
+                    }
+                    if cap.isFinite { bolus = max(0, min(bolus, cap)) }
+                }
+            }
+        }
         // carb entries dated ahead: left out of automatic dosing, counted by the bolus calculator (a pre-bolus)
         if let all = allCarbs, all.count > input.carbs.count, let cr = carbRatio {
             need0 += (Features.carbsOnBoard(all, now: t) - f.cob) / cr
@@ -148,6 +214,7 @@ public enum LoopAdaptive {
             retrospectiveCorrection: rc, habitOffset: hab, habitStrength: strength, forecast: gh,
             need: need, glucoseSafetyHold: hold, forecastMinimum: fcMin)
         d.glucoseStale = stale; d.doseHistoryStale = historyStale; d.activeInsulinLimited = iobLimited
+        d.volatility = sigma; d.runway = runway; d.bandMinimum = bandMinimum
         let given = floorTo(bolus, input.limits.bolusIncrement)
         if p.guardrails && p.rememberIssuedBoluses {
             if given > 0 { state.issued.append(.init(time: t, end: t, units: given, bolus: true)) }
@@ -189,6 +256,30 @@ public enum LoopAdaptive {
             for i in ks.indices { carbs[i] += c.grams * (min(max((el + ks[i]) / dur, 0), 1) - f0) }
         }
         return (ins, carbs)
+    }
+
+    /// Short-range volatility, mg/dL per 5 min, as LoopAlgorithm's GlucoseVolatility.sigma5: readings thinned to ≥ 4 min
+    /// apart, the last 60, an EWMA of the squared 5-min increment floored at 2 noise², restarted at a gap over 7 min.
+    static func sigma5(_ glucose: [AdaptiveGlucoseSample], lambda: Double, noise: Double) -> Double {
+        let fv = 2 * noise * noise
+        var kept: [(Double, Double)] = []
+        for g in glucose {
+            let tt = g.date.timeIntervalSince1970
+            if let last = kept.last, tt - last.0 < 240 { continue }
+            kept.append((tt, g.value))
+        }
+        var v: Double? = nil, prev: (Double, Double)? = nil
+        for (tt, bg) in kept.suffix(60) {
+            if let (pt, pb) = prev {
+                let dt = (tt - pt) / 60
+                if dt > 2 && dt <= 7 {
+                    let d5 = (bg - pb) * 5 / dt
+                    v = v.map { max(lambda * $0 + (1 - lambda) * d5 * d5, fv) } ?? max(d5 * d5, fv)
+                } else if dt > 7 { v = nil }
+            }
+            prev = (tt, bg)
+        }
+        return (v ?? fv).squareRoot()
     }
 
     static func floorTo(_ x: Double, _ inc: Double?) -> Double {

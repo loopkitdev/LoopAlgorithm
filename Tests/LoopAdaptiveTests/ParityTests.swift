@@ -48,6 +48,9 @@ final class ParityTests: XCTestCase {
         p.glucoseSafetyLimitFromSettings = (q["gsl_settings"] ?? 1) != 0
         p.habitGain = q["hab_k"] ?? 0
         p.habitSkillReference = q["hab_ref"] ?? p.habitSkillReference
+        p.postLowRetrospectiveScale = q["pl_rc"] ?? 1
+        p.bandGain = q["band_k"] ?? 0
+        p.runwayFraction = q["rw_f"] ?? 0
         p.guardrails = (q["guard"] ?? 0) != 0                         // the reference's default is off
         p.staleGlucoseMinutes = q["g_stale_min"] ?? p.staleGlucoseMinutes
         p.activeInsulinMultiplier = q["g_iob_mult"] ?? p.activeInsulinMultiplier
@@ -112,6 +115,7 @@ final class ParityTests: XCTestCase {
     func testHabit() throws { try runFixture("habit") }
     func testHabitSafetyLimitOverride() throws { try runFixture("habit_gsl_override") }
     func testGuardrails() throws { try runFixture("guard") }
+    func testGuardRunway() throws { try runFixture("guard_runway") }
     func testGuardrailsHabitSafetyLimitOverride() throws { try runFixture("guard_habit_gsl_override") }
 
     func testProfileEstimate() {
