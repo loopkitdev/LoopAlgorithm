@@ -92,11 +92,13 @@ final class StressTests: XCTestCase {
         XCTAssertLessThanOrEqual(compression - control, 0.3)
         XCTAssertLessThanOrEqual(zero - control, 0.1)
         // a level step is corrected as a level, without momentum on top: in the half hour after it, at most the
-        // correction for the new level (60 mg/dL / ISF)
+        // correction for the new level (60 mg/dL / ISF). Runway off: at 180 with no carbs it lowers the aim by design.
         let isf = 688 / pow(40, 0.74)
-        let step = run { m in m < 30 ? [120] : [180] }
+        var noRunway = AdaptiveParameters(); noRunway.runwayFraction = 0
+        var offNoRunway = unguarded; offNoRunway.runwayFraction = 0
+        let step = run(p: noRunway) { m in m < 30 ? [120] : [180] }
         XCTAssertLessThanOrEqual(step.given(from: 30, to: 60), 60 / isf + 0.1)
-        let off = run(p: unguarded) { m in m < 30 ? [120] : [180] }
+        let off = run(p: offNoRunway) { m in m < 30 ? [120] : [180] }
         XCTAssertGreaterThan(off.given(from: 30, to: 60), step.given(from: 30, to: 60))
     }
     func testSensorHighIsAtLeast400() {

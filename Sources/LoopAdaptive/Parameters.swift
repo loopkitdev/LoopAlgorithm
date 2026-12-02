@@ -42,19 +42,19 @@ public struct AdaptiveParameters: Sendable, Equatable, Codable {
     public var habitSkillHalfLifeDays: Double = 7 // hab_hl
     public var habitLow: Double = -60          // hab_lo
     public var habitHigh: Double = 80          // hab_hi
-    // gr's guard and runway (LoopAlgorithm guardAndRunway, ported; all off by default)
-    public var postLowRetrospectiveScale: Double = 1 // pl_rc: a positive RC × this within postLowWindow of a reading < 70
+    // gr's guard and runway (LoopAlgorithm guardAndRunway, ported; on in the candidate since 2026-12-01, LoopEval adaptive lesson 29)
+    public var postLowRetrospectiveScale: Double = 0.3 // pl_rc: a positive RC × this within postLowWindow of a reading < 70
     public var postLowWindow: Double = 720     // pl_win, minutes
     public var postLowGlucoseMaximum: Double = 180 // pl_bg_max: the cut applies only below this glucose
     public var volatilityLambda: Double = 0.875 // sig_lam: EWMA weight of sigma5 (as GlucoseVolatility.sigma5)
     public var volatilityNoise: Double = 1.4   // sig_noise: sigma5 variance floor = 2 × noise²
-    public var bandGain: Double = 0            // band_k: volatility band depth in sigma5 (0 = off)
+    public var bandGain: Double = 1            // band_k: volatility band depth in sigma5 (0 = off)
     public var bandHorizon: Double = 60        // band_hz, minutes the band widens over
     public var bandTaper: Double = 120         // band_tp, minutes by which it returns to 0
     public var bandExponent: Double = 0.71     // band_H: widening (tau/5)^H
     public var bandCarbGate: Bool = true       // band_cob_gate: band only with no entered carbs on board
     public var bandLimit: Double = 70          // band_L: the low limit when the settings carry no suspend threshold
-    public var runwayFraction: Double = 0      // rw_f (0 = off)
+    public var runwayFraction: Double = 0.7    // rw_f (0 = off)
     public var runwayZ: Double = 1             // rw_z: plausible fall = forecast − z sigma5 (tau/5)^H
     public var runwayHorizon: Double = 180     // rw_h, minutes
     public var runwayMaximum: Double = 60      // rw_max, mg/dL off the aim

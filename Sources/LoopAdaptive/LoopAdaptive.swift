@@ -13,6 +13,10 @@ import Foundation
 ///     temp  = b · clamp((G_ev − tempFloor) / (T − tempFloor), 0, 1),  G_ev = min(G_h, G + riseCap) − (net − COB/CR) · ISF
 ///     Δ ln m = adaptRate · e(G) · Δt,   e = G − SP above adaptLowThreshold, 3× faster downward below it
 ///
+/// On top, Loop's guard and runway (LoopAlgorithm `guardAndRunway`): a volatility band (σ5) lowers the forecast for the
+/// low-side checks only, a positive RC is cut for 12 h after a low, and while glucose is ≥ 150 with few entered carbs
+/// left, the runway lowers T by the share of extra correction that suspending the basal could still take back.
+///
 /// Reference implementation: LoopEval `analysis/reduction/adaptive.py`, family `tdd_pd` (parity-tested).
 public enum LoopAdaptive {
 
