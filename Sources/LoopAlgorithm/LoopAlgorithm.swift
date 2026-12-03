@@ -245,6 +245,9 @@ public struct LoopAlgorithm {
         // Momentum LOOKBACK: glucose history window the momentum slope is fit over.
         // nil => GlucoseMath.momentumDataInterval (15 min).
         momentumDataInterval: TimeInterval? = nil,
+        // Momentum window END (default `start`). Loop computes momentum when a reading arrives and keeps it
+        // until the next one, so a cycle without a new reading uses the window of the cycle that got it.
+        momentumStart: Date? = nil,
         useAsymmetricMomentum: Bool = false,
         useHybridAsymmetricMomentum: Bool = false,
         momentumAlphaSlow: Double = 0.15,
@@ -488,7 +491,7 @@ public struct LoopAlgorithm {
             // Glucose Momentum
             var useMomentum: Bool = true
             if algorithmEffectsOptions.contains(.momentum) {
-                let momentumInputData = glucoseHistory.filterDateRange(start.addingTimeInterval(-(momentumDataInterval ?? GlucoseMath.momentumDataInterval)), start)
+                let momentumInputData = glucoseHistory.filterDateRange((momentumStart ?? start).addingTimeInterval(-(momentumDataInterval ?? GlucoseMath.momentumDataInterval)), momentumStart ?? start)
                 if useHybridAsymmetricMomentum {
                     momentumEffects = momentumInputData.hybridAsymmetricMomentumEffect(velocityMaximum: momentumVelocityMaximum, alphaFast: momentumAlphaFast)
                 } else if useAsymmetricMomentum {
@@ -630,6 +633,9 @@ public struct LoopAlgorithm {
         // Momentum LOOKBACK: glucose history window the momentum slope is fit over.
         // nil => GlucoseMath.momentumDataInterval (15 min).
         momentumDataInterval: TimeInterval? = nil,
+        // Momentum window END (default `start`). Loop computes momentum when a reading arrives and keeps it
+        // until the next one, so a cycle without a new reading uses the window of the cycle that got it.
+        momentumStart: Date? = nil,
         useAsymmetricMomentum: Bool = false,
         useHybridAsymmetricMomentum: Bool = false,
         momentumAlphaSlow: Double = 0.15,
@@ -767,7 +773,7 @@ public struct LoopAlgorithm {
             var useMomentum = true
             if algorithmEffectsOptions.contains(.momentum) {
                 let momentumInputData = glucoseHistory.filterDateRange(
-                    start.addingTimeInterval(-(momentumDataInterval ?? GlucoseMath.momentumDataInterval)), start
+                    (momentumStart ?? start).addingTimeInterval(-(momentumDataInterval ?? GlucoseMath.momentumDataInterval)), momentumStart ?? start
                 )
                 if useHybridAsymmetricMomentum {
                     momentumEffects = momentumInputData.hybridAsymmetricMomentumEffect(velocityMaximum: momentumVelocityMaximum, alphaFast: momentumAlphaFast)
