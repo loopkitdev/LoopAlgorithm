@@ -259,7 +259,14 @@ public struct LoopAlgorithm {
         // attribute to carbs (1 = stock). The rest stays in the RC discrepancy, so RC keeps seeing
         // part of a meal's rise while carbs are on board, and the carbs absorb more slowly.
         plateauUamMinutes: Double = 0,
-        plateauUamGain: Double = 1.0
+        plateauUamGain: Double = 1.0,
+        // LoopEval experiment C75: fade the RC carry of an unexplained rise (oref UAM shape).
+        // 0 = off (stock). 1 = fade-only: while the rise decelerates, RC's carry is capped by a
+        // projection that decays at the observed deceleration (never above RC). 2 = full form:
+        // RC's carry is replaced by that projection whenever the unexplained rate is positive
+        // (linear decay over fadeRiseMaxMinutes while still accelerating), so it can also add.
+        fadeRiseMode: Int = 0,
+        fadeRiseMaxMinutes: Double = 180
     ) -> LoopPrediction<CarbType> where CarbType: CarbEntry, GlucoseType: GlucoseSampleValue, InsulinDoseType: InsulinDose {
 
         var prediction: [PredictedGlucoseValue] = []
@@ -484,7 +491,20 @@ public struct LoopAlgorithm {
                     }
                 
                 if useRC {
-                    effects.append(retrospectiveCorrectionEffects)
+                    if fadeRiseMode != 0 {
+                        let faded = fadeRiseRCEffects(
+                            rc: retrospectiveCorrectionEffects,
+                            discrepancies: retrospectiveGlucoseDiscrepancies,
+                            start: start,
+                            fullForm: fadeRiseMode == 2,
+                            maxDuration: .minutes(fadeRiseMaxMinutes))
+                        // The full form can turn a non-positive RC positive: re-apply the positive-RC gate to it.
+                        let blocked = !includingPositiveVelocityAndRC
+                            && (faded.netEffect()?.quantity.doubleValue(for: .milligramsPerDeciliter) ?? 0) > 0
+                        if !blocked { effects.append(faded) }
+                    } else {
+                        effects.append(retrospectiveCorrectionEffects)
+                    }
                 }
             }
 
@@ -890,6 +910,59 @@ public struct LoopAlgorithm {
             maxBasalRate: maxBasalRate,
             duration: tempBasalDuration
         )
+    }
+
+    /// C75 (LoopEval experiment): RC's carry of an unexplained rise, faded oref-UAM style.
+    /// r1 = mean unexplained rate (ICE minus modeled carbs) over the last 15 min, r0 = over the 15 min
+    /// before, in mg/dL per min. The projection's rate decays linearly from r1 to 0 over
+    /// T = min(r1 / deceleration, maxDuration) when decelerating (0 < r1 < r0), else over maxDuration;
+    /// cumulative c(τ) = r1·(τ − τ²/2T), then r1·T/2. Fade-only returns min(RC, c) and only while
+    /// decelerating, so it never raises the forecast; the full form returns c whenever r1 > 0.
+    /// Otherwise RC is returned unchanged. Evaluated on RC's grid, extended to T with RC held.
+    /// Rates assume 5-min discrepancy intervals (as uamProjectionEffects does), so across CGM gaps r1/r0
+    /// lean high. On integral-RC arms it fades the integral RC effect. If r0 is missing (gap 15-30 min
+    /// back), fade leaves RC alone and the full form uses maxDuration.
+    static func fadeRiseRCEffects(
+        rc: [GlucoseEffect],
+        discrepancies: [GlucoseEffect],
+        start: Date,
+        fullForm: Bool,
+        maxDuration: TimeInterval,
+        delta: TimeInterval = .minutes(5)
+    ) -> [GlucoseEffect] {
+        let unit = LoopUnit.milligramsPerDeciliter
+        guard let first = rc.first else { return rc }
+        func meanRate(from a: TimeInterval, to b: TimeInterval) -> Double? {
+            let w = discrepancies.filter { $0.startDate > start.addingTimeInterval(-b) && $0.startDate <= start.addingTimeInterval(-a) }
+            guard !w.isEmpty else { return nil }
+            return w.reduce(0.0) { $0 + $1.quantity.doubleValue(for: unit) } / Double(w.count) / (delta / 60.0)
+        }
+        guard let r1 = meanRate(from: 0, to: .minutes(15)), r1 > 0 else { return rc }
+        let r0 = meanRate(from: .minutes(15), to: .minutes(30))
+        let maxT = maxDuration / 60.0
+        var T = maxT
+        if let r0, r1 < r0 {
+            T = Swift.min(maxT, r1 / ((r0 - r1) / 15.0))
+        } else if !fullForm {
+            return rc                                   // still accelerating: fade-only changes nothing
+        }
+        guard T > 0 else { return rc }
+        func c(_ tau: Double) -> Double { tau <= T ? r1 * (tau - tau * tau / (2 * T)) : r1 * T / 2 }
+        let t0 = first.startDate
+        let rcSpan = (rc.last!.startDate.timeIntervalSince(t0)) / 60.0
+        let span = Swift.max(rcSpan, T)
+        var out: [GlucoseEffect] = []
+        var i = 0
+        var held = first.quantity.doubleValue(for: unit)
+        var tau = 0.0
+        while tau <= span + 1e-9 {
+            let d = t0.addingTimeInterval(tau * 60)
+            while i < rc.count, rc[i].startDate <= d { held = rc[i].quantity.doubleValue(for: unit); i += 1 }
+            let p = c(tau) + first.quantity.doubleValue(for: unit)
+            out.append(GlucoseEffect(startDate: d, quantity: LoopQuantity(unit: unit, doubleValue: fullForm ? p : Swift.min(held, p))))
+            tau += delta / 60.0
+        }
+        return out
     }
 
     // Computes a bolus or low-temp basal dose to correct the given prediction
